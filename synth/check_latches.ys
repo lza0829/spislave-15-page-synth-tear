@@ -1,0 +1,7 @@
+# yosys：读入片从，检查锁存推断
+read_verilog ../rtl/spi_slave.v ../rtl/spi_slave_top.v
+hierarchy -check -top spi_slave_top
+proc; opt; fsm; opt; memory; opt
+techmap; opt
+stat
+write_verilog -noattr /tmp/spislave_synth_out.v
