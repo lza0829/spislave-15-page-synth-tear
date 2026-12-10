@@ -1,4 +1,4 @@
-# yosys：读入片从，检查锁存推断
+# yosys 正例脚本：读入真实从片，检查锁存推断
 read_verilog ../rtl/spi_slave.v ../rtl/spi_slave_top.v
 hierarchy -check -top spi_slave_top
 proc; opt; fsm; opt; memory; opt

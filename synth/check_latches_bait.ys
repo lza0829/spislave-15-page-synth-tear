@@ -1,0 +1,6 @@
+# yosys 负例脚本：读入锁存夹具，必须出现 inferred latch / $_DLATCH
+read_verilog latch_bait.v
+hierarchy -check -top latch_bait
+proc; opt
+synth -top latch_bait
+stat

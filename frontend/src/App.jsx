@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-const tabs = ['片册厅', '线态板', '寄存墙', '对谈席', '节拍卷', '综合闸', '试炼单', '运行灯']
+const tabs = ['片册厅', '线态板', '寄存墙', '对谈席', '节拍卷', '综合闸', '试炼单', '片况摘要', '运行灯']
 
 async function api(path, opts) {
   const res = await fetch(path, {
@@ -18,6 +18,16 @@ function Badge({ ok, text }) {
   return <span className={`badge ${ok ? 'ok' : 'bad'}`}>{text}</span>
 }
 
+function RoundTag({ round }) {
+  if (!round) return <span className="muted">未开轮</span>
+  return (
+    <span className={`chip ${round.状态 === '已收口' ? 'on' : ''}`}>
+      第 {round.轮号} 轮 · {round.状态}
+      {round.五门齐绿 ? ' · 五门齐绿' : ''}
+    </span>
+  )
+}
+
 export default function App() {
   const [tab, setTab] = useState('片册厅')
   const [busy, setBusy] = useState(false)
@@ -28,12 +38,21 @@ export default function App() {
   const [regs, setRegs] = useState(null)
   const [wave, setWave] = useState(null)
   const [limits, setLimits] = useState(null)
+  const [round, setRound] = useState(null)
   const [drills, setDrills] = useState([])
   const [drillRows, setDrillRows] = useState([])
-  const [exportText, setExportText] = useState('')
+  const [exportData, setExportData] = useState(null)
 
   const refreshStatus = useCallback(async () => {
     setStatus(await api('/api/status'))
+  }, [])
+
+  const refreshRound = useCallback(async () => {
+    try {
+      setRound(await api('/api/round/current'))
+    } catch {
+      setRound(null)
+    }
   }, [])
 
   const loadTab = useCallback(
@@ -41,6 +60,7 @@ export default function App() {
       setBusy(true)
       setFlash('')
       try {
+        await refreshRound()
         if (name === '运行灯' || name === '片册厅') await refreshStatus()
         if (name === '片册厅') setCatalog(await api('/api/catalog'))
         if (name === '线态板' || name === '对谈席') {
@@ -57,13 +77,21 @@ export default function App() {
           const d = await api('/api/drills')
           setDrills(d.试炼 || [])
         }
+        if (name === '片况摘要') {
+          try {
+            setExportData(await api('/api/export/summary'))
+          } catch (e) {
+            setExportData(null)
+            setFlash(String(e.message || e))
+          }
+        }
       } catch (e) {
         setFlash(String(e.message || e))
       } finally {
         setBusy(false)
       }
     },
-    [refreshStatus],
+    [refreshRound, refreshStatus],
   )
 
   useEffect(() => {
@@ -72,16 +100,55 @@ export default function App() {
 
   useEffect(() => {
     refreshStatus().catch(() => {})
-  }, [refreshStatus])
+    refreshRound().catch(() => {})
+  }, [refreshStatus, refreshRound])
+
+  async function openRound() {
+    setBusy(true)
+    setFlash('')
+    try {
+      const r = await api('/api/round/open', { method: 'POST' })
+      setRound(r)
+      setDrillRows([])
+      setExportData(null)
+      setFlash(`第 ${r.轮号} 轮已开，五门只认本轮`)
+      await refreshStatus()
+      await loadTab(tab)
+    } catch (e) {
+      setFlash(String(e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function closeRound() {
+    setBusy(true)
+    setFlash('')
+    try {
+      const r = await api('/api/round/close', { method: 'POST' })
+      setRound(r)
+      setFlash(
+        r.整包通过
+          ? `第 ${r.轮号} 轮收口 · 整包通过，快照已落盘`
+          : `第 ${r.轮号} 轮收口 · 整包未过：${r.整包未过原因.join('；')}`,
+      )
+      await refreshStatus()
+    } catch (e) {
+      setFlash(String(e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function runSim() {
     setBusy(true)
     setFlash('')
     try {
       const r = await api('/api/sim/run', { method: 'POST' })
+      setRound(r.轮次)
       setWave({ 节拍: r.仿真?.节拍 || [], 摘要: r.仿真?.日志摘要, 通过: r.仿真?.通过 })
       setLimits(r.门槛)
-      setFlash(r.仿真?.日志摘要 || '仿真完成')
+      setFlash(`${r.仿真?.日志摘要}（第 ${r.轮次.轮号} 轮，覆盖档 ${r.仿真?.覆盖档?.join(',')}）`)
       await refreshStatus()
       if (tab === '线态板' || tab === '对谈席') setLines(await api('/api/lines'))
       if (tab === '寄存墙') setRegs(await api('/api/regs'))
@@ -92,13 +159,17 @@ export default function App() {
     }
   }
 
-  async function runSynth() {
+  async function runSynth(negative) {
     setBusy(true)
     setFlash('')
     try {
-      const r = await api('/api/synth/run', { method: 'POST' })
+      const r = await api('/api/synth/run', {
+        method: 'POST',
+        body: JSON.stringify({ 负例: negative }),
+      })
+      setRound(r.轮次)
       setLimits(r.门槛)
-      setFlash(r.综合?.说明 || '综合完成')
+      setFlash(`${r.综合?.说明}（第 ${r.轮次.轮号} 轮）`)
       await refreshStatus()
     } catch (e) {
       setFlash(String(e.message || e))
@@ -115,6 +186,7 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ 编号: code }),
       })
+      setRound(r.轮次)
       const row = r.结果
       setDrillRows((prev) => {
         const rest = prev.filter((x) => x.编号 !== row.编号)
@@ -134,9 +206,10 @@ export default function App() {
     setFlash('')
     try {
       const r = await api('/api/drill/run-all', { method: 'POST' })
+      setRound(r.轮次)
       setDrillRows(r.明细 || [])
       setLimits(r.门槛)
-      setFlash(`整批试炼 · 未过 ${r.未过条数} · 耗时 ${r.耗时毫秒} ms`)
+      setFlash(`整批试炼 · 未过 ${r.未过条数} · 耗时 ${r.耗时毫秒} ms（第 ${r.轮次.轮号} 轮）`)
       await refreshStatus()
     } catch (e) {
       setFlash(String(e.message || e))
@@ -150,14 +223,20 @@ export default function App() {
     setFlash('')
     try {
       const r = await api('/api/export/summary')
-      setExportText(r.正文 || '')
-      setFlash(r.整包通过 ? '片况摘要已导出 · 门闩齐绿' : '片况摘要已导出 · 仍有门闩未过')
+      setExportData(r)
+      setFlash(
+        r.整包通过
+          ? `片况摘要已导出 · 第 ${r.轮号} 轮门闩齐绿`
+          : `片况摘要已导出 · 第 ${r.轮号} 轮仍有门闩未过，整包不写通过`,
+      )
     } catch (e) {
       setFlash(String(e.message || e))
     } finally {
       setBusy(false)
     }
   }
+
+  const gateAllGreen = round?.五门齐绿
 
   return (
     <div className="app">
@@ -176,6 +255,7 @@ export default function App() {
           <span className="chip">仿真 {status?.仿真次数 ?? 0}</span>
           <span className="chip">综合 {status?.综合次数 ?? 0}</span>
           <span className="chip">试炼 {status?.试炼次数 ?? 0}</span>
+          <RoundTag round={round} />
         </div>
       </header>
 
@@ -185,6 +265,13 @@ export default function App() {
             {name}
           </button>
         ))}
+        <span style={{ flex: 1 }} />
+        <button className="action" style={{ padding: '0.4rem 0.8rem' }} disabled={busy} onClick={openRound}>
+          开轮
+        </button>
+        <button className="action secondary" style={{ padding: '0.4rem 0.8rem' }} disabled={busy} onClick={closeRound}>
+          收轮
+        </button>
       </nav>
 
       <main className="main">
@@ -192,7 +279,7 @@ export default function App() {
 
         {tab === '片册厅' && (
           <section className="panel">
-            <h2>片册厅</h2>
+            <h2>片册厅 <RoundTag round={round} /></h2>
             <p className="lead">四套时序档从片实例。页面只展示表格与摘要，不堆原始数据块。</p>
             <div className="toolbar">
               <button className="action secondary" disabled={busy} onClick={() => loadTab('片册厅')}>
@@ -240,14 +327,14 @@ export default function App() {
                 </tbody>
               </table>
             </div>
-            {exportText && <pre className="export-box">{exportText}</pre>}
+            {exportData && <pre className="export-box">{exportData.正文}</pre>}
           </section>
         )}
 
         {tab === '线态板' && (
           <section className="panel">
-            <h2>线态板</h2>
-            <p className="lead">片选、时钟、串入串出与忙灯末态。</p>
+            <h2>线态板 <RoundTag round={round} /></h2>
+            <p className="lead">片选、时钟、串入串出与忙灯末态（只取本轮仿真）。</p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runSim}>
                 跑仿真
@@ -280,14 +367,18 @@ export default function App() {
             </div>
             <p className="lead" style={{ marginTop: '1rem' }}>
               仿真 {lines?.仿真通过 ? <Badge ok text="通过" /> : <Badge ok={false} text="未过或未跑" />}
+              {lines?.末态档 != null && ` · 末态档 ${lines.末态档}`}
             </p>
           </section>
         )}
 
         {tab === '寄存墙' && (
           <section className="panel">
-            <h2>寄存墙</h2>
-            <p className="lead">八格寄存器末值。身份与版本只读。</p>
+            <h2>寄存墙 <RoundTag round={round} /></h2>
+            <p className="lead">
+              八格寄存器末值（只取本轮仿真）。身份与版本只读。
+              覆盖档：{regs?.覆盖档?.length ? regs.覆盖档.join('、') : '—'} · 末态档：{regs?.末态档 ?? '—'}
+            </p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runSim}>
                 跑仿真
@@ -340,7 +431,7 @@ export default function App() {
 
         {tab === '对谈席' && (
           <section className="panel">
-            <h2>对谈席</h2>
+            <h2>对谈席 <RoundTag round={round} /></h2>
             <p className="lead">主端激励后的读写结果摘要。只看表格，不贴原始数据块。</p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runSim}>
@@ -357,6 +448,10 @@ export default function App() {
                 <div className="v">{wave?.通过 ? '通过' : '未过'}</div>
               </div>
               <div className="card">
+                <div className="k">覆盖档</div>
+                <div className="v">{(wave?.覆盖档 || []).join('、') || '—'}</div>
+              </div>
+              <div className="card">
                 <div className="k">摘要</div>
                 <div className="v" style={{ fontSize: '0.95rem' }}>
                   {wave?.摘要 || '-'}
@@ -368,8 +463,8 @@ export default function App() {
 
         {tab === '节拍卷' && (
           <section className="panel">
-            <h2>节拍卷</h2>
-            <p className="lead">仿真节拍表。可纵览片选与寄存器随拍变化。</p>
+            <h2>节拍卷 <RoundTag round={round} /></h2>
+            <p className="lead">仿真节拍表。可纵览片选与寄存器随拍变化，档号随拍可见。</p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runSim}>
                 跑仿真
@@ -414,7 +509,7 @@ export default function App() {
                   {!wave?.节拍?.length && (
                     <tr>
                       <td colSpan={11} className="muted">
-                        尚无节拍，先跑仿真。
+                        本轮尚无节拍，先开轮再跑仿真。
                       </td>
                     </tr>
                   )}
@@ -426,11 +521,14 @@ export default function App() {
 
         {tab === '综合闸' && (
           <section className="panel">
-            <h2>综合闸</h2>
-            <p className="lead">综合锁存检查与耗时门闩。五门须同轮可齐。</p>
+            <h2>综合闸 <RoundTag round={round} /></h2>
+            <p className="lead">综合锁存检查与耗时门闩。五门须同轮同拍可齐；缺项即红，不借邻轮。</p>
             <div className="toolbar">
-              <button className="action" disabled={busy} onClick={runSynth}>
+              <button className="action" disabled={busy} onClick={() => runSynth(false)}>
                 跑综合
+              </button>
+              <button className="action secondary" disabled={busy} onClick={() => runSynth(true)}>
+                跑负例综合（锁存红态试炼）
               </button>
               <button className="action" disabled={busy} onClick={runSim}>
                 跑仿真
@@ -439,6 +537,10 @@ export default function App() {
                 刷新门闩
               </button>
             </div>
+            <p className="lead">
+              五门齐绿：{gateAllGreen ? <Badge ok text="是" /> : <Badge ok={false} text="否" />}
+              {round?.综合为负例 && ' · 当前综合槽位为负例，锁存门按红记'}
+            </p>
             <div className="kv">
               {Object.entries(limits || {}).map(([name, g]) => (
                 <div className="card" key={name}>
@@ -459,8 +561,8 @@ export default function App() {
 
         {tab === '试炼单' && (
           <section className="panel">
-            <h2>试炼单</h2>
-            <p className="lead">内置装帧、读写、释放与标志类试炼。</p>
+            <h2>试炼单 <RoundTag round={round} /></h2>
+            <p className="lead">内置装帧、读写、释放与标志类试炼，结果只记本轮。</p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runAllDrills}>
                 跑全部试炼
@@ -511,11 +613,44 @@ export default function App() {
           </section>
         )}
 
+        {tab === '片况摘要' && (
+          <section className="panel">
+            <h2>片况摘要 <RoundTag round={round} /></h2>
+            <p className="lead">
+              页面摘要与 /api/export/summary 同源同轮；任一门红，整包不得写通过。
+            </p>
+            <div className="toolbar">
+              <button className="action" disabled={busy} onClick={exportSummary}>
+                拉取本轮片况摘要
+              </button>
+            </div>
+            {exportData && (
+              <>
+                <p className="lead">
+                  整包通过：
+                  {exportData.整包通过 ? <Badge ok text="是" /> : <Badge ok={false} text="否" />}
+                  {!exportData.整包通过 && (
+                    <span className="muted"> · 原因：{exportData.整包未过原因.join('；')}</span>
+                  )}
+                </p>
+                <pre className="export-box">{exportData.正文}</pre>
+              </>
+            )}
+            {!exportData && <p className="muted">本轮尚无摘要。开轮并跑仿真/综合后再拉取。</p>}
+          </section>
+        )}
+
         {tab === '运行灯' && (
           <section className="panel">
-            <h2>运行灯</h2>
+            <h2>运行灯 <RoundTag round={round} /></h2>
             <p className="lead">{status?.说明 || '服务计数与工具就绪。'}</p>
             <div className="toolbar">
+              <button className="action" disabled={busy} onClick={openRound}>
+                开轮
+              </button>
+              <button className="action secondary" disabled={busy} onClick={closeRound}>
+                收轮
+              </button>
               <button className="action secondary" disabled={busy} onClick={() => loadTab('运行灯')}>
                 刷新运行灯
               </button>
@@ -545,7 +680,32 @@ export default function App() {
                 <div className="v">{status?.实例数 ?? 0}</div>
               </div>
             </div>
-            {exportText && <pre className="export-box">{exportText}</pre>}
+            {round && (
+              <div style={{ marginTop: '1rem' }}>
+                <h3 style={{ fontSize: '1rem' }}>本轮次数核对（开轮前 → 当前）</h3>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>计数器</th>
+                      <th>开轮前</th>
+                      <th>当前</th>
+                      <th>前进</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(round.次数核对 || {}).map(([k, v]) => (
+                      <tr key={k}>
+                        <td>{k}</td>
+                        <td>{v.开轮前}</td>
+                        <td>{v.当前}</td>
+                        <td>{v.前进 ? <Badge ok text="是" /> : <Badge ok={false} text="否" />}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {exportData && <pre className="export-box">{exportData.正文}</pre>}
           </section>
         )}
       </main>
